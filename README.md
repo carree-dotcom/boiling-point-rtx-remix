@@ -6,6 +6,11 @@ and passes them on, together with the sun and a signal for where the HUD starts.
 
 This is a prototype, tested on one PC with Remix 1.6.1 and the Unofficial Patch, at 1280x720. Expect defects.
 
+**Downloads**
+
+- This project: [releases](https://github.com/vincentcarree-dotcom/boiling-point-rtx-remix/releases)
+- RTX Remix from NVIDIA, needed as well (use 1.6.1): https://github.com/NVIDIAGameWorks/rtx-remix/releases
+
 The Xbox controller mod for the same game is a separate project and not needed here.
 
 ## Install
