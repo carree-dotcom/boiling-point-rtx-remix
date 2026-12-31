@@ -1,5 +1,6 @@
 # Build output and compiler
 /build/
+/release/
 /tools/
 
 # Game and Remix files and logs, wherever they end up
