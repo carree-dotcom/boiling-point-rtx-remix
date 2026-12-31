@@ -8,7 +8,7 @@ This is a prototype, tested on one PC with Remix 1.6.1 and the Unofficial Patch,
 
 **Downloads**
 
-- This project: [releases](https://github.com/vincentcarree-dotcom/boiling-point-rtx-remix/releases)
+- This project: [releases](https://github.com/carree-dotcom/boiling-point-rtx-remix/releases)
 - RTX Remix from NVIDIA, needed as well (use 1.6.1): https://github.com/NVIDIAGameWorks/rtx-remix/releases
 
 > **AI use:** the code and documentation were largely written with Claude, an AI model from Anthropic, which also did most
