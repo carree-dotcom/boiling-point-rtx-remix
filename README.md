@@ -11,6 +11,10 @@ This is a prototype, tested on one PC with Remix 1.6.1 and the Unofficial Patch,
 - This project: [releases](https://github.com/vincentcarree-dotcom/boiling-point-rtx-remix/releases)
 - RTX Remix from NVIDIA, needed as well (use 1.6.1): https://github.com/NVIDIAGameWorks/rtx-remix/releases
 
+> **AI use:** the code and documentation were largely written with Claude, an AI model from Anthropic, which also did most
+> of the testing. The code has not had an independent review. Be critical of it, and use it at your own risk on a copy of
+> the game.
+
 The Xbox controller mod for the same game is a separate project and not needed here.
 
 ## Install
@@ -74,3 +78,7 @@ in `tools/w64devkit`, or set `W64DEVKIT` to its folder. `package.ps1` then makes
 | `bridge.noffp` | rigid objects keep the game's shader: slower, to compare when something looks wrong |
 
 "No response" followed by a crash usually means `bridge.conf` is not in the `.trex` folder.
+
+## License
+
+[MIT](LICENSE). It covers the code and settings in this project, not the game or RTX Remix.

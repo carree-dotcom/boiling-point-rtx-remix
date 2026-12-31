@@ -7,5 +7,6 @@ New-Item -ItemType Directory -Force "$dir\.trex" | Out-Null
 Copy-Item "$PSScriptRoot\build\d3d9.dll", "$PSScriptRoot\rtx.conf" $dir
 Copy-Item "$PSScriptRoot\bridge.conf" "$dir\.trex"
 Copy-Item "$PSScriptRoot\README.md" "$dir\RTXRemix-README.txt"
+Copy-Item "$PSScriptRoot\LICENSE" "$dir\RTXRemix-LICENSE.txt"
 Compress-Archive -Path (Get-ChildItem $dir -Force).FullName -DestinationPath "$dir.zip" -Force
 Get-FileHash "$dir.zip" | ForEach-Object { "$($_.Hash)  $name.zip" }
