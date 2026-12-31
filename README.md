@@ -6,13 +6,16 @@ and passes them on, together with the sun and a signal for where the HUD starts.
 
 This is a prototype, tested on one PC with Remix 1.6.1 and the Unofficial Patch, at 1280x720. Expect defects.
 
+The Xbox controller mod for the same game is a separate project and not needed here.
+
 ## Install
 
 Use a copy of the game folder, not your normal installation. The Remix files and the game are not in this repository.
 
 1. Unpack the Remix 1.6.1 release into the copy, in the folder with `Xenus.exe`.
 2. Rename Remix's `d3d9.dll` to `d3d9_remix.dll`.
-3. Build this DLL with `sh remix/build.sh` (needs `tools/w64devkit`) and copy `build/remix/d3d9.dll` next to it.
+3. Build this DLL with `sh build.sh` and copy `build/d3d9.dll` next to it. The build needs the 32-bit (x86) version of
+   [w64devkit](https://github.com/skeeto/w64devkit) in `tools/w64devkit`, or set `W64DEVKIT` to its folder.
 4. Copy `rtx.conf` to the same folder and `bridge.conf` to `.trex`, replacing the one there.
 5. Start `Xenus.exe`. The first 40 seconds or so are very slow and Windows may say the game does not respond. Wait.
 

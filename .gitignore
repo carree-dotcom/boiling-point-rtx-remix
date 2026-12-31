@@ -1,0 +1,16 @@
+# Build output and compiler
+/build/
+/tools/
+
+# Game and Remix files and logs, wherever they end up
+*.dll
+*.dlv
+*.exe
+*.exe.*
+*.grp
+.trex/
+rtx-remix/
+bridge.log
+GAME.INI
+debug.out
+.claude/
