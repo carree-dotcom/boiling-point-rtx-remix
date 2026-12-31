@@ -13,6 +13,9 @@
  * rtx.conf goes in the game folder, bridge.conf in .trex. Without disableTimeouts = False the
  * bridge gives up while Remix is still starting.
  *
+ * Rigid objects are drawn as fixed function instead of with the game's shader, which is much faster in
+ * Remix (see "rigid objects without their shader").
+ *
  * Before the first 2D draw (HUD, menus) of a frame, an invisible triangle tells Remix that the UI
  * starts there. The game's sun (t_sun in game.dll) is passed on as a light.
  *
@@ -37,6 +40,7 @@ static float g_c[NCONST][4];
 static const float *g_view, *g_world;           /* 4 rows of 3, inside DX8RENDER.dll */
 static IDirect3DVertexShader9 *g_vs;
 static int g_kind;                              /* of g_vs: 0 unknown, 1 = 3D, 2 = 2D */
+static int g_plain, g_ffp = 1, g_nFixed;
 static M4 g_sent[3]; static int g_sentOk;       /* what Remix has now: world, view, projection */
 static int g_dump, g_draws, g_n3, g_n2, g_nBad, g_first2, g_last3;
 static unsigned g_frame;
@@ -50,7 +54,7 @@ static void Log(const char *f, ...)
 }
 
 /* ---- which shaders are 2D ---- */
-static struct { void *vs; int kind; } g_map[4096];
+static struct { void *vs; int kind; } g_map[4096];      /* kind, + 4 if Plain */
 static int *Slot(void *vs)
 {
     unsigned h = ((unsigned)(UINT_PTR)vs >> 3) * 2654435761u >> 20;
@@ -76,6 +80,39 @@ static int Classify(const DWORD *t)
         }
     }
     return (used & ~def) ? 1 : 2;
+}
+
+/* Is this a 3D shader that only does what fixed function can: position x c12-c14 x c0-c3, and the
+ * texture coordinate / 2048? Anything else, such as bones or moving textures, says no. */
+static int Plain(const DWORD *t)
+{
+    float def[32][4] = { { 0 } }; int pos = -1, in = 0, out = 0, tex = 0;
+    for (t++; *t != 0x0000FFFF;) {
+        DWORD op = *t & 0xFFFF, a[8] = { 0 }; int n = 0;
+        if (op == 0xFFFE) { t += 1 + ((*t >> 16) & 0x7FFF); continue; }
+        t++;
+        if (op == 0x51) { if ((*t & 0x7FF) < 32) memcpy(def[*t & 0x7FF], t + 1, 16); t += 5; continue; }
+        if (op == 0x1F) { if ((t[0] & 15) == D3DDECLUSAGE_POSITION && (t[1] & 0x7FF)) return 0; t += 2; continue; }
+        for (; *t & 0x80000000; t++) if (n < 8) a[n++] = *t;
+#define TYPE(x) ((((x) >> 28) & 7) | (((x) >> 8) & 0x18))
+#define NUM(x) ((int)((x) & 0x7FF))
+        for (int i = 1; i < n; i++) if (TYPE(a[i]) == 2 && (a[i] & 0x2000)) return 0;       /* c[a0] */
+        int reads = 0; for (int i = 1; i < n; i++) if (TYPE(a[i]) == 1 && NUM(a[i]) == 0) reads = 1;
+        DWORD mask = (a[0] >> 16) & 15;
+        if (reads) {                                        /* dp4 r.x/y/z, v0, c12/13/14 */
+            if (op != 9 || in > 2 || TYPE(a[0]) || TYPE(a[2]) != 2 || NUM(a[2]) != 12 + in || mask != 1u << in) return 0;
+            if (in && NUM(a[0]) != pos) return 0;
+            pos = NUM(a[0]); in++;
+        } else if (TYPE(a[0]) == 4 && NUM(a[0]) == 0) {     /* dp4 oPos.x/y/z/w, r, c0-3 */
+            if (op != 9 || in != 3 || out > 3 || TYPE(a[1]) || NUM(a[1]) != pos || TYPE(a[2]) != 2 || NUM(a[2]) != out || mask != 1u << out) return 0;
+            out++;
+        } else if (TYPE(a[0]) == 0 && NUM(a[0]) == pos && in && out < 4 && (mask & 7)) return 0;
+        else if (TYPE(a[0]) == 6 && NUM(a[0]) == 0) {       /* mul oT0.xy, v, 1/2048 */
+            if (op != 5 || tex || TYPE(a[1]) != 1 || TYPE(a[2]) != 2 || NUM(a[2]) > 31 || def[NUM(a[2])][(a[2] >> 16) & 3] != 1 / 2048.0f) return 0;
+            tex = 1;
+        }
+    }
+    return in == 3 && out == 4 && tex;
 }
 
 /* ---- matrices ---- */
@@ -157,13 +194,14 @@ static DWORD g_rs[256];
 static void *g_tex[8], *g_ps, *g_decl; static UINT g_stride; static DWORD g_fvf;
 static UINT g_rtw, g_rth;
 static IDirect3DVertexBuffer9 *g_vb; static UINT g_vbOff;
+static struct { IDirect3DVertexBuffer9 *vb; UINT off, stride; } g_st[16];
 static D3DVIEWPORT9 g_vp;
 static M4 g_cam, g_camInv; static int g_camOk;      /* the camera of this frame */
 static void Defaults(void)
 {
     memset(g_rs, 0, sizeof g_rs); memset(g_tex, 0, sizeof g_tex);
     g_rs[D3DRS_ZENABLE] = 1; g_rs[D3DRS_ZWRITEENABLE] = 1; g_rs[D3DRS_LIGHTING] = 1; g_rs[D3DRS_COLORWRITEENABLE] = 15; g_rs[D3DRS_ALPHAFUNC] = D3DCMP_ALWAYS;
-    g_ps = g_decl = NULL; g_vb = NULL; g_vbOff = g_stride = 0; g_vs = NULL; g_kind = 0; g_sentOk = 0; g_fvf = 0;
+    g_ps = g_decl = NULL; g_vb = NULL; g_vbOff = g_stride = 0; g_vs = NULL; g_kind = g_plain = 0; g_sentOk = 0; g_fvf = 0; memset(g_st, 0, sizeof g_st);
 }
 
 /* ---- draws ---- */
@@ -260,6 +298,104 @@ static void StartUI(IDirect3DDevice9 *d)
     IDirect3DDevice9_SetStreamSource(d, 0, g_vb, g_vbOff, g_stride);
 }
 
+/* ---- rigid objects without their shader ----
+ * Remix rebuilds an object when its shader constants change, and here those hold its place in
+ * front of the camera: with every movement it rebuilds everything. Draws with a Plain shader go
+ * out as fixed function, so nothing changes but their matrix. Remix does not take the 16 bit
+ * texture coordinates that way. Those have a vertex buffer of their own, which gets a copy in
+ * floats, made again after the game has written to it. */
+typedef struct { IDirect3DVertexBuffer9 *vb, *copy; UINT size, lo, hi; int no, times; } Buf;
+static Buf g_buf[1 << 15];
+static Buf *FindBuf(void *vb, int add)
+{
+    unsigned h = ((unsigned)(UINT_PTR)vb >> 3) * 2654435761u >> 17;
+    for (int i = 0; i < 256; i++, h = (h + 1) & ((1 << 15) - 1)) {
+        if (g_buf[h].vb == vb) return &g_buf[h];
+        if (!g_buf[h].vb) { if (!add) return NULL; g_buf[h].vb = vb; return &g_buf[h]; }
+    }
+    return NULL;
+}
+static HRESULT (WINAPI *o_VBLock)(IDirect3DVertexBuffer9 *, UINT, UINT, void **, DWORD);
+static ULONG (WINAPI *o_VBRelease)(IDirect3DVertexBuffer9 *);
+static void Forget(Buf *b) { if (b->copy) o_VBRelease(b->copy); b->copy = NULL; b->no = 1; b->times = 0; b->lo = b->hi = 0; }
+static HRESULT WINAPI H_VBLock(IDirect3DVertexBuffer9 *vb, UINT o, UINT n, void **p, DWORD f)
+{
+    Buf *b = (f & D3DLOCK_READONLY) ? NULL : FindBuf(vb, 0);
+    if (b && !b->no) {
+        UINT e = n && n < b->size - o ? o + n : b->size;
+        if (b->lo == b->hi) { b->lo = o; b->hi = e; } else { if (o < b->lo) b->lo = o; if (e > b->hi) b->hi = e; }
+    }
+    return o_VBLock(vb, o, n, p, f);
+}
+static ULONG WINAPI H_VBRelease(IDirect3DVertexBuffer9 *vb)
+{ ULONG n = o_VBRelease(vb); if (!n) { Buf *b = FindBuf(vb, 0); if (b) Forget(b); } return n; }
+static void NewBuf(IDirect3DVertexBuffer9 *vb, UINT size, DWORD usage)
+{
+    if (!o_VBLock) {
+        void **v = (void **)vb->lpVtbl; DWORD old; IDirect3DVertexBuffer9Vtbl *t = (void *)v;
+        if (!VirtualProtect(v, sizeof *t, PAGE_EXECUTE_READWRITE, &old)) return;
+        o_VBRelease = t->Release; o_VBLock = t->Lock; t->Release = H_VBRelease; t->Lock = H_VBLock;
+        VirtualProtect(v, sizeof *t, old, &old);
+    }
+    Buf *b = FindBuf(vb, 1); if (!b) return;
+    Forget(b); b->size = b->hi = size;
+    b->no = (usage & D3DUSAGE_DYNAMIC) != 0;        /* the bridge cannot read those back */
+}
+static IDirect3DVertexBuffer9 *Floats(IDirect3DDevice9 *d, IDirect3DVertexBuffer9 *vb)
+{
+    Buf *b = FindBuf(vb, 0); short *s; float *f;
+    if (!b || b->no) return NULL;
+    if (b->lo == b->hi) return b->copy;
+    if (++b->times > 200) { Forget(b); return NULL; }       /* written all the time, not worth it */
+    if (!b->copy && FAILED(IDirect3DDevice9_CreateVertexBuffer(d, b->size * 2, D3DUSAGE_WRITEONLY, 0, D3DPOOL_MANAGED, &b->copy, NULL))) { b->copy = NULL; b->no = 1; return NULL; }
+    UINT lo = b->lo & ~3u, n = (b->hi - lo) & ~3u;
+    if (n) {
+        if (FAILED(o_VBLock(vb, lo, n, (void **)&s, D3DLOCK_READONLY))) { Forget(b); return NULL; }
+        if (FAILED(o_VBLock(b->copy, lo * 2, n * 2, (void **)&f, 0))) { IDirect3DVertexBuffer9_Unlock(vb); Forget(b); return NULL; }
+        for (UINT i = 0; i < n / 2; i++) f[i] = s[i] / 2048.0f;
+        IDirect3DVertexBuffer9_Unlock(b->copy); IDirect3DVertexBuffer9_Unlock(vb);
+    }
+    b->lo = b->hi = 0;
+    return b->copy;
+}
+
+/* The same vertices for fixed function: position, colour and texture coordinate. */
+static struct { void *decl; IDirect3DVertexDeclaration9 *fixed; int uv; } g_dmap[256];
+static int FixedDecl(IDirect3DDevice9 *d, void *decl)
+{
+    unsigned h = ((unsigned)(UINT_PTR)decl >> 3) * 2654435761u >> 24; int i = 0;
+    for (; i < 256 && g_dmap[h].decl && g_dmap[h].decl != decl; i++) h = (h + 1) & 255;
+    if (i == 256) return -1;
+    if (g_dmap[h].decl) return g_dmap[h].fixed ? (int)h : -1;
+    D3DVERTEXELEMENT9 e[65], o[4]; UINT n = 65; int k = 0, uv = -1, pos = 0;
+    g_dmap[h].decl = decl;
+    if (FAILED(IDirect3DVertexDeclaration9_GetDeclaration((IDirect3DVertexDeclaration9 *)decl, e, &n))) return -1;
+    for (UINT j = 0; j < n && e[j].Stream != 0xFF; j++) {
+        if (e[j].UsageIndex) continue;
+        if (e[j].Usage == D3DDECLUSAGE_POSITION && e[j].Type == D3DDECLTYPE_FLOAT3) { o[k++] = e[j]; pos = 1; }
+        else if (e[j].Usage == D3DDECLUSAGE_COLOR && k < 3) o[k++] = e[j];
+        else if (e[j].Usage == D3DDECLUSAGE_TEXCOORD && e[j].Type == D3DDECLTYPE_SHORT2 && !e[j].Offset && e[j].Stream && e[j].Stream < 16) { uv = e[j].Stream; o[k] = e[j]; o[k++].Type = D3DDECLTYPE_FLOAT2; }
+    }
+    o[k] = (D3DVERTEXELEMENT9)D3DDECL_END();
+    if (!pos || uv < 0 || FAILED(IDirect3DDevice9_CreateVertexDeclaration(d, o, &g_dmap[h].fixed))) { g_dmap[h].fixed = NULL; return -1; }
+    g_dmap[h].uv = uv;
+    return (int)h;
+}
+static int g_uv;                /* stream to put back after the draw */
+static int Fix(IDirect3DDevice9 *d)
+{
+    int i; IDirect3DVertexBuffer9 *f;
+    if (!g_ffp || !g_plain || !g_decl || (i = FixedDecl(d, g_decl)) < 0) return 0;
+    g_uv = g_dmap[i].uv;
+    if (g_st[g_uv].stride != 4 || !g_st[g_uv].vb || !(f = Floats(d, g_st[g_uv].vb))) return 0;
+    IDirect3DDevice9_SetVertexShader(d, NULL);
+    IDirect3DDevice9_SetVertexDeclaration(d, g_dmap[i].fixed);
+    IDirect3DDevice9_SetStreamSource(d, g_uv, f, g_st[g_uv].off * 2, 8);
+    g_nFixed++;
+    return 2;
+}
+
+/* Returns what After has to put back: 1 = viewport, 2 = shader and vertices. */
 static int Before(IDirect3DDevice9 *d, const char *what, UINT prims, int type)
 {
     if (g_dump) DumpDraw(what, prims, type);
@@ -289,7 +425,7 @@ static int Before(IDirect3DDevice9 *d, const char *what, UINT prims, int type)
             IDirect3DDevice9_SetViewport(d, &s);
             return 1;
         }
-        return 0;
+        return Fix(d);
     }
     g_n2++;
     if (g_first2) return 0;
@@ -299,10 +435,12 @@ static int Before(IDirect3DDevice9 *d, const char *what, UINT prims, int type)
     StartUI(d);
     return 0;
 }
-static void After(IDirect3DDevice9 *d, int sky)
+static void After(IDirect3DDevice9 *d, int k)
 {
-    if (!sky) return;
-    IDirect3DDevice9_SetViewport(d, &g_vp);
+    if (k & 1) IDirect3DDevice9_SetViewport(d, &g_vp);
+    if (!(k & 2)) return;
+    IDirect3DDevice9_SetVertexShader(d, g_vs); IDirect3DDevice9_SetVertexDeclaration(d, g_decl);
+    IDirect3DDevice9_SetStreamSource(d, g_uv, g_st[g_uv].vb, g_st[g_uv].off, g_st[g_uv].stride);
 }
 
 /* ---- replaced methods ---- */
@@ -313,11 +451,23 @@ static HRESULT WINAPI H_DP(Dev *t, D3DPRIMITIVETYPE y, UINT s, UINT n)
 static HRESULT WINAPI H_DIP(Dev *t, D3DPRIMITIVETYPE y, INT b, UINT m, UINT v, UINT s, UINT n)
 { DEV; int k = Before(d, "DIP", n, y); HRESULT r = IDirect3DDevice9_DrawIndexedPrimitive(d, y, b, m, v, s, n); After(d, k); return r; }
 static HRESULT WINAPI H_SetVS(Dev *t, IDirect3DVertexShader9 *vs)
-{ DEV; g_vs = vs; g_kind = vs ? *Slot(vs) : 0; return IDirect3DDevice9_SetVertexShader(d, vs); }
+{ DEV; g_vs = vs; g_kind = vs ? *Slot(vs) : 0; g_plain = g_kind & 4; g_kind &= 3; return IDirect3DDevice9_SetVertexShader(d, vs); }
 static HRESULT WINAPI H_CreateVS(Dev *t, const DWORD *c, IDirect3DVertexShader9 **o)
 {
     DEV; HRESULT r = IDirect3DDevice9_CreateVertexShader(d, c, o);
-    if (SUCCEEDED(r) && o && *o && c) { int k = Classify(c); *Slot(*o) = k; Log("vertex shader %p version %lx: %s", (void *)*o, *c & 0xFFFF, k == 2 ? "2D" : "3D"); }
+    if (SUCCEEDED(r) && o && *o && c) { int k = Classify(c); int f = k == 1 && Plain(c) ? 4 : 0; *Slot(*o) = k | f; Log("vertex shader %p version %lx: %s%s", (void *)*o, *c & 0xFFFF, k == 2 ? "2D" : "3D", f ? ", plain" : ""); }
+    return r;
+}
+static HRESULT WINAPI H_CreateVB(Dev *t, UINT n, DWORD u, DWORD f, D3DPOOL p, IDirect3DVertexBuffer9 **o, HANDLE *h)
+{ DEV; HRESULT r = IDirect3DDevice9_CreateVertexBuffer(d, n, u, f, p, o, h); if (SUCCEEDED(r) && o && *o) NewBuf(*o, n, u); return r; }
+static HRESULT WINAPI H_CreateDecl(Dev *t, const D3DVERTEXELEMENT9 *e, IDirect3DVertexDeclaration9 **o)
+{
+    /* an address can come back for another declaration */
+    DEV; HRESULT r = IDirect3DDevice9_CreateVertexDeclaration(d, e, o);
+    if (SUCCEEDED(r) && o) for (int i = 0; i < 256; i++) if (g_dmap[i].decl == (void *)*o) {
+        if (g_dmap[i].fixed) IDirect3DVertexDeclaration9_Release(g_dmap[i].fixed);
+        g_dmap[i].fixed = NULL; g_dmap[i].decl = (void *)1;
+    }
     return r;
 }
 static HRESULT WINAPI H_SetC(Dev *t, UINT s, const float *f, UINT n)
@@ -330,7 +480,7 @@ static HRESULT WINAPI H_SetPS(Dev *t, IDirect3DPixelShader9 *p) { DEV; g_ps = p;
 static HRESULT WINAPI H_SetDecl(Dev *t, IDirect3DVertexDeclaration9 *p) { DEV; g_decl = p; g_fvf = 0; return IDirect3DDevice9_SetVertexDeclaration(d, p); }
 static HRESULT WINAPI H_SetFVF(Dev *t, DWORD f) { DEV; g_fvf = f; g_decl = NULL; return IDirect3DDevice9_SetFVF(d, f); }
 static HRESULT WINAPI H_SetStream(Dev *t, UINT n, IDirect3DVertexBuffer9 *b, UINT o, UINT s)
-{ DEV; if (!n) { g_stride = s; g_vb = b; g_vbOff = o; } return IDirect3DDevice9_SetStreamSource(d, n, b, o, s); }
+{ DEV; if (n < 16) { g_st[n].vb = b; g_st[n].off = o; g_st[n].stride = s; } if (!n) { g_stride = s; g_vb = b; g_vbOff = o; } return IDirect3DDevice9_SetStreamSource(d, n, b, o, s); }
 static HRESULT WINAPI H_SetRT(Dev *t, DWORD i, IDirect3DSurface9 *s)
 {
     DEV; if (!i && s) { D3DSURFACE_DESC e; if (SUCCEEDED(IDirect3DSurface9_GetDesc(s, &e))) { g_rtw = e.Width; g_rth = e.Height; g_vp = (D3DVIEWPORT9){ 0, 0, e.Width, e.Height, 0, 1 }; } if (g_dump) Log("---- render target %ux%u format %d", g_rtw, g_rth, e.Format); }
@@ -347,11 +497,12 @@ static void EndFrame(void)
     if (g_dump) { Log("==== frame %u: %d draws, %d 3D (%d without world), %d 2D, first 2D %d, last 3D %d", g_frame, g_draws, g_n3, g_nBad, g_n2, g_first2, g_last3); g_dump = 0; }
     if (now - tick > 1000) {
         static unsigned last; static DWORD lt; static int sec;
-        if (lt && (++sec % 10 == 0 || GetFileAttributesA("bridge.fps") != INVALID_FILE_ATTRIBUTES)) Log("frame %u, %.0f fps, %d 3D, %d 2D", g_frame, (g_frame - last) * 1000.0 / (now - lt), g_n3, g_n2);
+        if (lt && (++sec % 10 == 0 || GetFileAttributesA("bridge.fps") != INVALID_FILE_ATTRIBUTES)) Log("frame %u, %.0f fps, %d 3D (%d fixed), %d 2D", g_frame, (g_frame - last) * 1000.0 / (now - lt), g_n3, g_nFixed, g_n2);
         last = g_frame; lt = now; tick = now;
+        g_ffp = GetFileAttributesA("bridge.noffp") == INVALID_FILE_ATTRIBUTES;
         if (GetFileAttributesA("bridge.dump") != INVALID_FILE_ATTRIBUTES) { DeleteFileA("bridge.dump"); g_dump = 1; Log("==== dump"); }
     }
-    g_frame++; g_draws = g_n3 = g_n2 = g_nBad = g_first2 = g_last3 = g_camOk = 0;
+    g_frame++; g_draws = g_n3 = g_n2 = g_nBad = g_first2 = g_last3 = g_camOk = g_nFixed = 0;
 }
 static HRESULT WINAPI H_Present(Dev *t, const RECT *a, const RECT *b, HWND w, const RGNDATA *g)
 { DEV; EndFrame(); return IDirect3DDevice9_Present(d, a, b, w, g); }
@@ -385,7 +536,7 @@ static HRESULT WINAPI H_CreateDevice(IDirect3D9 *t, UINT a, D3DDEVTYPE y, HWND w
     P(DrawPrimitive, H_DP); P(DrawIndexedPrimitive, H_DIP); P(SetVertexShader, H_SetVS); P(CreateVertexShader, H_CreateVS);
     P(SetVertexShaderConstantF, H_SetC); P(SetRenderState, H_SetRS); P(SetTexture, H_SetTex); P(SetPixelShader, H_SetPS);
     P(SetVertexDeclaration, H_SetDecl); P(SetFVF, H_SetFVF); P(SetStreamSource, H_SetStream); P(SetViewport, H_SetVP); P(SetRenderTarget, H_SetRT);
-    P(Clear, H_Clear); P(Present, H_Present); P(Reset, H_Reset); P(GetSwapChain, H_GetSC); P(CreateAdditionalSwapChain, H_AddSC);
+    P(CreateVertexBuffer, H_CreateVB); P(CreateVertexDeclaration, H_CreateDecl); P(Clear, H_Clear); P(Present, H_Present); P(Reset, H_Reset); P(GetSwapChain, H_GetSC); P(CreateAdditionalSwapChain, H_AddSC);
 #undef P
     *o = (void *)x;
     return r;

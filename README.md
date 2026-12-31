@@ -28,7 +28,7 @@ To uninstall, delete the copy.
 | HUD, conversations, inventory, hints | drawn correctly in the screens tested |
 | Sun direction | follows the game's sun, about 1 degree off in one measurement |
 | Sun colour and strength | fixed values, weather and time of day are ignored |
-| Frame rate | 13 to 51 fps when looking around the starting square, lower in heavier views |
+| Frame rate | 32 to 72 fps when looking around the starting square (13 to 51 before rigid objects went out without their shader). Views with 6000 or more objects gave 3 fps before that change and have not been measured since |
 | Faces | shadows show the separate polygons |
 | Save pictures | black |
 | Night, interiors, driving, combat, long sessions | not tested |
@@ -42,5 +42,6 @@ To uninstall, delete the copy.
 | `bridge.dump` | logs every draw of one frame |
 | `bridge.fps` | logs the frame rate every second instead of every ten |
 | `bridge.no2d` | no HUD signal, to compare |
+| `bridge.noffp` | rigid objects keep the game's shader: slower, to compare when something looks wrong |
 
 "No response" followed by a crash usually means the `bridge.conf` from this folder is not in `.trex`.
